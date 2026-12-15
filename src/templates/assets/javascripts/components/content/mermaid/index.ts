@@ -68,8 +68,11 @@ let sequence = 0
  * @returns Mermaid scripts observable
  */
 function fetchScripts(): Observable<void> {
+  const source = document.querySelector<HTMLMetaElement>('meta[name="mermaid-script"]')
   return typeof mermaid === "undefined" || mermaid instanceof Element
-    ? watchScript("https://unpkg.com/mermaid@11/dist/mermaid.min.js")
+    ? watchScript(source
+      ? new URL(source.content, document.baseURI).href
+      : "https://unpkg.com/mermaid@11/dist/mermaid.min.js")
     : of(undefined)
 }
 

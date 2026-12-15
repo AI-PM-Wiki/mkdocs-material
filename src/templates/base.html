@@ -78,6 +78,9 @@
 
       <!-- Favicon -->
       <link rel="icon" href="{{ config.theme.favicon | url }}" />
+      {% if config.extra.mermaid_script %}
+        <meta name="mermaid-script" content="{{ config.extra.mermaid_script | e }}" />
+      {% endif %}
 
       <!-- Generator banner -->
       <meta

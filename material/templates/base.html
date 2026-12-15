@@ -32,6 +32,9 @@
         <link rel="alternate" type="application/rss+xml" title="{{ lang.t('rss.updated') }}" href="{{ 'feed_rss_updated.xml' | url }}">
       {% endif %}
       <link rel="icon" href="{{ config.theme.favicon | url }}">
+      {% if config.extra.mermaid_script %}
+        <meta name="mermaid-script" content="{{ config.extra.mermaid_script | e }}">
+      {% endif %}
       <meta name="generator" content="mkdocs-{{ mkdocs_version }}, mkdocs-material-9.6.15">
       {# 首页判定:index.md 挂在 nav 的「简介」section 下 → page.parent 非 None,
          mkdocs 的 page.is_homepage 恒为 False,故与 htmltitle 一致改用 page.file.url #}
@@ -310,7 +313,7 @@
       </script>
     {% endblock %}
     {% block scripts %}
-      <script src="{{ 'assets/javascripts/bundle.36e9fb2e.min.js' | url }}"></script>
+      <script src="{{ 'assets/javascripts/bundle.50937331.min.js' | url }}"></script>
       {% for script in config.extra_javascript %}
         {{ script | script_tag }}
       {% endfor %}
