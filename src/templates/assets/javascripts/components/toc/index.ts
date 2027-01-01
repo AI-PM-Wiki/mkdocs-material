@@ -249,7 +249,7 @@ export function watchTableOfContents(
                 /* Keep the original reading position for follow/tracking. */
                 const last = bottom >= Math.floor(body.height)
                 const reading = y + adjust.reading
-                let current: HTMLAnchorElement[] = last
+                let current: HTMLAnchorElement[] = last && index.size
                   ? [...index].at(-1)![0]
                   : []
                 for (const [path, offset] of [...prev, ...active]) {
@@ -306,22 +306,51 @@ const WIDTH = 2
 const TAIL = 8
 
 interface BarRow {
+  anchor: HTMLAnchorElement
   x: number
   top: number
   bottom: number
 }
 
-/** Compute the centre line of the TOC track. */
-function getBarRows(paths: HTMLAnchorElement[][], ref: DOMRect): BarRow[] {
-  const rects = paths.map(([anchor]) => anchor.getBoundingClientRect())
-  const left = Math.min(...rects.map(rect => rect.left))
-  return rects.map(rect => ({
-    x: rect.left - left + WIDTH / 2,
-    top: rect.top - ref.top,
-    bottom: rect.bottom - ref.top
-  }))
+/**
+ * Compute the centre line of the visible TOC track.
+ *
+ * @param paths - Anchor paths in reading order
+ * @param origin - Top of the list content in viewport coordinates
+ * @returns Rows clipped to the expanding or collapsing chapters
+ */
+function getBarRows(paths: HTMLAnchorElement[][], origin: number): BarRow[] {
+  const rows: BarRow[] = []
+  const limits = new Map<Element, DOMRect>()
+  let left = Infinity
+  for (const path of paths) {
+    const [anchor] = path
+    const section = path.length > 1 ? path.at(-1)!.nextElementSibling : undefined
+    if (section && !limits.has(section))
+      limits.set(section, section.getBoundingClientRect())
+    const clip = section && limits.get(section)
+    if (clip && !clip.height)
+      continue
+
+    const rect = anchor.getBoundingClientRect()
+    const bottom = clip ? Math.min(rect.bottom, clip.bottom) : rect.bottom
+    if (bottom <= rect.top)
+      continue
+
+    left = Math.min(left, rect.left)
+    rows.push({ anchor, x: rect.left, top: rect.top - origin, bottom: bottom - origin })
+  }
+  for (const row of rows)
+    row.x += WIDTH / 2 - left
+  return rows
 }
 
+/**
+ * Join the rows with short curves at indentation changes.
+ *
+ * @param rows - Visible rows in reading order
+ * @returns SVG track path
+ */
 function getBarPath(rows: BarRow[]): string {
   let path = ""
   for (const [index, row] of rows.entries()) {
@@ -368,12 +397,29 @@ export function mountTableOfContents(
     const marker = createTrack("pm-toc-marker")
     el.prepend(holder)
 
-    push$.subscribe(state => {
+    /* On mobile, the list itself scrolls inside the navigation drawer. */
+    const scrollArea = el.closest<HTMLElement>(".md-sidebar--secondary .md-sidebar__scrollwrap") ?? el
+    let currentAnchor: HTMLAnchorElement | undefined
+    let paths: HTMLAnchorElement[][] = []
+    const draw = (follow: boolean) => {
       const rect = el.getBoundingClientRect()
-      const rows = getBarRows(
-        [...state.prev, ...state.active, ...state.next],
-        rect
-      )
+      if (!rect.width)
+        return
+      const origin = rect.top - el.scrollTop
+      const rows = getBarRows(paths, origin)
+      if (follow && !feature("toc.follow") && document.documentElement.dataset.readingToc === "current") {
+        const row = rows.find(({ anchor }) => anchor === currentAnchor)
+        if (row) {
+          const start = scrollArea.getBoundingClientRect().top + scrollArea.clientTop
+          const title = scrollArea === el ? 0 : el.previousElementSibling!.getBoundingClientRect().height
+          const above = origin + row.top - start - title - TAIL
+          const below = origin + row.bottom - start - scrollArea.clientHeight + TAIL
+          if (above < 0 || below > 0)
+            scrollArea.scrollTop += above < 0 ? above : below
+        } else if (!currentAnchor) {
+          scrollArea.scrollTop = 0
+        }
+      }
       const height = Math.max(rect.height, ...rows.map(row => row.bottom + WIDTH))
       const d = getBarPath(rows)
       holder.style.height = `${height}px`
@@ -381,47 +427,52 @@ export function mountTableOfContents(
         svg.setAttribute("viewBox", `0 0 ${rect.width} ${height}`)
         path.setAttribute("d", d)
       }
-      const visible = state.active
-      const shown = new Set(visible.map(([anchor]) => anchor))
-
-      /* Look backward */
-      for (const [anchor] of state.prev) {
-        anchor.classList.toggle("md-nav__link--passed", !shown.has(anchor))
-        anchor.classList.remove("md-nav__link--active")
-      }
-
-      /* Look at anchors inside the viewport */
-      for (const [anchor] of visible) {
-        anchor.classList.remove("md-nav__link--passed")
-        anchor.classList.add("md-nav__link--active")
-      }
-
-      /* Look forward */
-      for (const [anchor] of state.next) {
-        anchor.classList.remove("md-nav__link--passed")
-        anchor.classList.remove("md-nav__link--active")
-      }
 
       /* Reveal the visible range of the track, preserving the reading tail. */
-      const start = state.prev.length
+      const active = rows.filter(({ anchor }) =>
+        anchor.classList.contains("md-nav__link--active")
+      )
       let top = 0
       let bottom = 0
-      if (visible.length) {
-        const active = rows.slice(start, start + visible.length)
+      if (active.length) {
         top = active[0].top
         bottom = active[active.length - 1].bottom
-      } else if (start) {
-
-        /* Only the content of the last anchor above the viewport is visible,
-           but not its heading, so only the tail of the bar is highlighted */
-        const row = rows[start - 1]
-        top = row.bottom - TAIL
-        bottom = row.bottom
+      } else {
+        const row = rows.findLast(({ anchor }) =>
+          anchor.classList.contains("md-nav__link--passed")
+        )
+        if (row) {
+          top = Math.max(row.top, row.bottom - TAIL)
+          bottom = row.bottom
+        }
       }
       el.style.setProperty("--pm-toc-marker-top", `${top}px`)
       el.style.setProperty("--pm-toc-marker-height", `${bottom - top}px`)
       marker.svg.style.clipPath =
         `polygon(0 ${top}px, 100% ${top}px, 100% ${bottom}px, 0 ${bottom}px)`
+    }
+
+    const resize = new ResizeObserver(() => draw(true))
+    resize.observe(el)
+    if (scrollArea !== el)
+      resize.observe(scrollArea)
+    for (const section of getElements(":scope > .md-nav__item > .md-nav", el))
+      resize.observe(section)
+
+    push$.subscribe(state => {
+      const moved = currentAnchor !== state.current[0]
+      if (moved) {
+        currentAnchor?.removeAttribute("aria-current")
+        currentAnchor = state.current[0]
+        currentAnchor?.setAttribute("aria-current", "location")
+      }
+      paths = [...state.prev, ...state.active, ...state.next]
+      for (const [index, [anchor]] of paths.entries()) {
+        const passed = index < state.prev.length
+        anchor.classList.toggle("md-nav__link--passed", passed)
+        anchor.classList.toggle("md-nav__link--active", !passed && index < state.prev.length + state.active.length)
+      }
+      draw(moved)
     })
 
     /* Set up following, if enabled */
@@ -494,6 +545,8 @@ export function mountTableOfContents(
       .pipe(
         tap(state => push$.next(state)),
         finalize(() => {
+          resize.disconnect()
+          currentAnchor?.removeAttribute("aria-current")
           push$.complete()
           holder.remove()
         }),
